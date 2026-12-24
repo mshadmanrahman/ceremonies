@@ -70,7 +70,7 @@ export class EstimationServer extends Server<Env> {
     conn.send(
       JSON.stringify({
         type: "sync",
-        state: this.state,
+        state: this.viewFor(participantId),
         you: participantId,
         analytics,
       }),
@@ -185,7 +185,7 @@ export class EstimationServer extends Server<Env> {
 
   async onRequest(req: Request): Promise<Response> {
     if (req.method === "GET") {
-      return new Response(JSON.stringify(this.state), {
+      return new Response(JSON.stringify(this.viewFor(null)), {
         headers: { "Content-Type": "application/json" },
       });
     }
@@ -242,9 +242,30 @@ export class EstimationServer extends Server<Env> {
     return false;
   }
 
+  /**
+   * The state as one person may see it. Until the reveal, everyone else's vote
+   * only says "voted": the value is always "question", whatever they picked.
+   */
+  private viewFor(participantId: string | null): EstimationState {
+    if (this.state.phase !== "voting") return this.state;
+    return {
+      ...this.state,
+      votes: this.state.votes.map((v) =>
+        v.odiedId === participantId ? v : { ...v, value: "question" },
+      ),
+    };
+  }
+
   private broadcastState() {
-    const message = JSON.stringify({ type: "update", state: this.state });
-    this.broadcast(message);
+    for (const conn of this.getConnections()) {
+      const cs = conn.state as ConnectionState | undefined;
+      conn.send(
+        JSON.stringify({
+          type: "update",
+          state: this.viewFor(cs?.participantId ?? null),
+        }),
+      );
+    }
   }
 
   private async persist() {

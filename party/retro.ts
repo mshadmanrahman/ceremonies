@@ -1,6 +1,7 @@
 import { Server, type Connection, type ConnectionContext } from "partyserver";
 import {
   createInitialState,
+  getVotingStatus,
   transition,
   type RetroState,
   type RetroEvent,
@@ -16,9 +17,8 @@ import { claimSyncAnalytics, markExistingRoom } from "./analytics";
  *
  * ANONYMITY: During writing phase, the server strips the sender's
  * real identity and assigns a random anonymousId. The mapping is NEVER
- * broadcast. Typing indicators are ephemeral: only participantIds are
- * broadcast (never names), and clients filter their own ID before showing
- * the indicator. Typing state is never persisted to storage.
+ * broadcast. Typing indicators are ephemeral: each client learns how many
+ * others are typing, never who (no names, no participantIds). Typing state is never persisted to storage.
  */
 
 interface ConnectionState {
@@ -136,7 +136,7 @@ export class RetroServer extends Server<Env> {
     conn.send(
       JSON.stringify({
         type: "sync",
-        state: this.state,
+        state: this.viewFor(anonymousId),
         you: participantId,
         anonymousId, // so client knows which cards are "theirs"
         analytics,
@@ -344,7 +344,7 @@ export class RetroServer extends Server<Env> {
           },
         );
       }
-      return new Response(JSON.stringify(this.state), {
+      return new Response(JSON.stringify(this.viewFor(null)), {
         headers: { "Content-Type": "application/json" },
       });
     }
@@ -480,18 +480,60 @@ export class RetroServer extends Server<Env> {
     return false;
   }
 
-  private broadcastState() {
-    const message = JSON.stringify({ type: "update", state: this.state });
-    this.broadcast(message);
+  /**
+   * The state as one person may see it. A card's anonymousId and a vote's
+   * odiedId both equal a participant ID, so only their owner receives them.
+   * While voting is open, everyone still learns who has votes left, but not
+   * where the votes went: the totals stay at 0 until the last vote is in.
+   */
+  private viewFor(viewerId: string | null): RetroState {
+    const { phase, participants, votes, maxVotesPerPerson } = this.state;
+    const voting = phase === "voting";
+    const hideTotals =
+      voting && !getVotingStatus(participants, votes, maxVotesPerPerson).allVoted;
+    return {
+      ...this.state,
+      cards: this.state.cards.map((c) =>
+        c.anonymousId === viewerId ? c : { ...c, anonymousId: "" },
+      ),
+      votes: votes.map((v) => {
+        if (v.odiedId === viewerId) return v;
+        return voting ? { ...v, groupId: "" } : { ...v, odiedId: "" };
+      }),
+      groups: hideTotals
+        ? this.state.groups.map((g) => ({ ...g, voteCount: 0 }))
+        : this.state.groups,
+    };
   }
 
-  /** Broadcast the current typing set to all connections. Never includes names. */
+  private broadcastState() {
+    for (const conn of this.getConnections()) {
+      const cs = conn.state as ConnectionState | undefined;
+      conn.send(
+        JSON.stringify({
+          type: "update",
+          state: this.viewFor(cs?.anonymousId ?? null),
+        }),
+      );
+    }
+  }
+
+  /**
+   * Tell each connection how many other people are typing. Never says who:
+   * participant ids can be matched to names in the synced state, so every
+   * entry is a placeholder. Still a list, because clients count its length.
+   */
   private broadcastTyping() {
-    const message = JSON.stringify({
-      type: "typing_update",
-      participantIds: Array.from(this.typingParticipants),
-    });
-    this.broadcast(message);
+    for (const conn of this.getConnections()) {
+      const participantId = (conn.state as ConnectionState | undefined)?.participantId;
+      const others = [...this.typingParticipants].filter((id) => id !== participantId);
+      conn.send(
+        JSON.stringify({
+          type: "typing_update",
+          participantIds: others.map((_, i) => `someone-${i + 1}`),
+        }),
+      );
+    }
   }
 
   private async persist() {

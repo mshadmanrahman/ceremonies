@@ -1,24 +1,18 @@
 import type { MetadataRoute } from "next";
 
+// Set `updated` to the day the page's content last changed. Google ignores
+// lastmod on sites where it moves without a real change.
+const PAGES = [
+  { path: "", updated: "2026-12-25" },
+  { path: "/retrospective-tool", updated: "2026-12-25" },
+  { path: "/planning-poker", updated: "2026-12-25" },
+  { path: "/privacy", updated: "2026-11-21" },
+  { path: "/terms", updated: "2026-11-21" },
+];
+
 export default function sitemap(): MetadataRoute.Sitemap {
-  return [
-    {
-      url: "https://ceremonies.dev",
-      lastModified: new Date(),
-      changeFrequency: "weekly",
-      priority: 1,
-    },
-    {
-      url: "https://ceremonies.dev/privacy",
-      lastModified: new Date(),
-      changeFrequency: "monthly",
-      priority: 0.3,
-    },
-    {
-      url: "https://ceremonies.dev/terms",
-      lastModified: new Date(),
-      changeFrequency: "monthly",
-      priority: 0.3,
-    },
-  ];
+  return PAGES.map(({ path, updated }) => ({
+    url: `https://ceremonies.dev${path}`,
+    lastModified: updated,
+  }));
 }

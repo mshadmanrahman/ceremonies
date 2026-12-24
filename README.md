@@ -33,10 +33,11 @@ Ceremonies is a single, focused web app for the two ceremonies that matter most:
 
 ## Try it in 30 seconds
 
-No install. No signup for participants. Just go to **[ceremonies.dev](https://ceremonies.dev)**.
+No install. No signup. Just go to **[ceremonies.dev](https://ceremonies.dev)**.
 
-- Facilitators sign in to create rooms
-- Participants join with a room code  - no account needed
+- Anyone can open a room, no account needed
+- Teammates join from the link with just a name
+- Sign in only to save teams, history and action items
 - Works in the browser, on any device
 
 ---
@@ -51,13 +52,13 @@ Ceremonies is different. It has opinions baked in.
 
 In most tools, "anonymous" means your name isn't on the card. But everyone can see who's typing. Everyone can see the cursor moving. The social pressure is still there  - you just can't see the names.
 
-Ceremonies removes it entirely. No typing indicators. No avatars. No presence hints during the writing phase. You write what you actually think.
+In Ceremonies, the room says that someone is typing and never says who. Cards arrive without an author, for the facilitator too. You write what you actually think.
 
 ### The Haunting
 
-Every retro opens with Phase 0: a review of the action items from your last retro. Done or not done? No skipping it, no pretending it didn't happen.
+When you save your team, every retro opens with Phase 0: a review of the action items from your last one. Done or not done? No skipping it, no pretending it didn't happen.
 
-Most teams forget 80% of what they commit to in retros. The Haunting is the fix. It's named that for a reason  - the unfinished work comes back.
+Teams forget what they commit to in retros. The Haunting is the fix. It's named that for a reason  - the unfinished work comes back.
 
 ### Modified Fibonacci with 4
 
@@ -67,9 +68,9 @@ Standard Fibonacci goes 3 → 5. That gap is where most estimation arguments liv
 
 You can't jump from writing to voting. You can't skip grouping. The phases exist because the research on group dynamics shows they matter  - writing before discussing prevents anchoring, voting before discussing prevents groupthink. The tool enforces the structure so the facilitator doesn't have to.
 
-### Zero auth for participants
+### No account to run a session
 
-Participants join with a room code. That's it. No account, no email, no friction. Only facilitators need a login.
+Open a room and share the link. Teammates join with a name. An account is only for saving teams, history and action items.
 
 ---
 
@@ -90,7 +91,7 @@ A clean, focused poker planning experience for your whole team.
 A structured five-phase retrospective with permanent memory.
 
 - **Phase 0  - The Haunting:** open with last retro's action items. Acknowledge what got done. Acknowledge what didn't.
-- **Phase 1  - Silent Write:** add Happy, Sad, or Confused cards with true anonymity  - no typing indicators, no avatars, no social pressure
+- **Phase 1  - Silent Write:** add Happy, Sad, or Confused cards anonymously  - nobody sees who is writing or who wrote a card
 - **Phase 2  - Group and Label:** shared canvas with real-time cursors, proximity-based auto-clustering to find themes
 - **Phase 3  - Vote:** 3 anonymous votes per person, mystery box reveal when all votes are cast
 - **Phase 4  - Discuss and Act:** topics ranked by votes, inline action items per topic so nothing gets lost in a doc

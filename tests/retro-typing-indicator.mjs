@@ -3,7 +3,7 @@
  *
  * Two scenarios:
  *   1. Participant A starts typing. Participant B receives a typing_update with
- *      participantIds containing A's id. A stops typing. B's indicator clears.
+ *      one placeholder entry that is not A's id. A stops typing. B's indicator clears.
  *      Names must never appear in any typing_update broadcast.
  *   2. A disconnects mid-typing. B's typing indicator clears within one tick.
  *
@@ -94,7 +94,9 @@ async function testTypingIndicatorBasic() {
   await waitFor(b.getTypingIds, (ids) => ids.length > 0);
 
   const idsAfterStart = b.getTypingIds();
-  assert(idsAfterStart.includes(a.id), "B sees A's participantId in typing_update");
+  assert(idsAfterStart.length === 1, "B sees that one other person is typing");
+  assert(!idsAfterStart.includes(a.id), "B is not told who is typing");
+  assert(a.getTypingIds().length === 0, "A does not see their own typing");
   assert(!idsAfterStart.includes("Alice"), "B does not see A's name in typing_update");
 
   // Verify no name appears in any typing_update B has received
@@ -124,7 +126,7 @@ async function testTypingClearsOnDisconnect() {
   // A starts typing but does not stop
   a.ws.send(JSON.stringify({ type: "TYPING_START" }));
   await waitFor(b.getTypingIds, (ids) => ids.length > 0);
-  assert(b.getTypingIds().includes(a.id), "B sees A typing before disconnect");
+  assert(b.getTypingIds().length === 1, "B sees one person typing before disconnect");
 
   // A disconnects without sending TYPING_STOP
   a.ws.close();

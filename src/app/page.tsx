@@ -12,10 +12,7 @@ import {
 } from "@/components/shared/icons";
 import { HalftoneBlob } from "@/components/shared/halftone-blob";
 import { RecentRooms } from "@/components/shared/recent-rooms";
-
-function roomCode() {
-  return Math.random().toString(36).slice(2, 8);
-}
+import { roomCode } from "@/lib/room-code";
 
 const HOME_DESCRIPTION =
   "Run a free online retrospective or planning poker session in seconds. No signup, true anonymity, and action items that follow your team into the next sprint. Open source.";
@@ -230,7 +227,15 @@ export default function Home() {
             How it works
           </h2>
           <p className="mx-auto mt-3 max-w-md text-center text-sm text-muted-foreground">
-            No setup. No accounts required for participants. Just share a link.
+            No setup and no accounts. Just share a link. Read how{" "}
+            <Link href="/retrospective-tool" className="underline underline-offset-4 transition-colors hover:text-foreground">
+              the retro tool
+            </Link>{" "}
+            and{" "}
+            <Link href="/planning-poker" className="underline underline-offset-4 transition-colors hover:text-foreground">
+              planning poker
+            </Link>{" "}
+            work.
           </p>
           <div className="mt-12 grid gap-8 sm:grid-cols-3">
             <StepCard
@@ -300,6 +305,18 @@ export default function Home() {
           </div>
           {/* Row 2: nav links */}
           <nav className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-muted-foreground">
+            <Link
+              href="/retrospective-tool"
+              className="transition-colors hover:text-foreground"
+            >
+              Retro tool
+            </Link>
+            <Link
+              href="/planning-poker"
+              className="transition-colors hover:text-foreground"
+            >
+              Planning poker
+            </Link>
             <Link
               href="https://github.com/mshadmanrahman/ceremonies"
               className="transition-colors hover:text-foreground"
