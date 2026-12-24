@@ -177,6 +177,11 @@ try {
     }
   });
 
+  await check("A team's last retro is not readable without signing in", async () => {
+    const res = await fetch(`${BASE}/api/retros/previous-actions?teamId=00000000-0000-4000-8000-000000000000`);
+    must(res.status === 401, `a signed-out visitor got ${res.status}, expected 401`);
+  });
+
   // ── Estimation ──
   await check("Estimate: votes stay hidden until the reveal, then both see them", async () => {
     await alice.goto(BASE);

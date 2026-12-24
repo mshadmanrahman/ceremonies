@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
+import { auth } from "@clerk/nextjs/server";
 import { getDb } from "@/lib/db";
-import { retros, actionItems, retroCards, retroGroups } from "@/lib/db/schema";
+import { retros, actionItems, retroCards, retroGroups, teamMembers } from "@/lib/db/schema";
 import { eq, desc, and } from "drizzle-orm";
 
 /**
@@ -9,14 +10,30 @@ import { eq, desc, and } from "drizzle-orm";
  * Returns the full summary from the most recent closed retro for a given team.
  * Includes action items (for The Haunting) AND all retro cards/groups so that
  * unresolved discussion points aren't lost between retros.
+ * Requires team membership: the team ID is in the room link, so it proves nothing.
  */
 export async function GET(req: NextRequest) {
+  const { userId } = await auth();
+  if (!userId) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   const teamId = req.nextUrl.searchParams.get("teamId");
   if (!teamId) {
     return NextResponse.json({ actions: [], cards: [], groups: [] });
   }
 
   const db = getDb();
+
+  const [membership] = await db
+    .select({ role: teamMembers.role })
+    .from(teamMembers)
+    .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, userId)))
+    .limit(1);
+
+  if (!membership) {
+    return NextResponse.json({ error: "Not a team member" }, { status: 403 });
+  }
 
   // Find the most recent closed retro for this team
   const [lastRetro] = await db
