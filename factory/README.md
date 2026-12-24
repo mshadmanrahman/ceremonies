@@ -7,7 +7,7 @@ tags: [factory, pr-gate]
 
 # Factory
 
-An agent may open pull requests here. Shadman merges every one by hand. There is no auto-merge.
+Since 2026-12-24 the daily Claude job merges its own pull request when every check is green, confirms the change on the live site and closes the issue. It pings Shadman only when something needs him. A red or missing check is never merged. Pull requests from anyone else still wait for Shadman.
 
 ## The loop
 
@@ -15,7 +15,7 @@ An agent may open pull requests here. Shadman merges every one by hand. There is
 2. A daily Claude job runs `node factory/pickup.mjs --apply` and works on the one issue it returns, or stops. Issues from any other account are ignored.
 3. Claude opens one PR from a `factory/` branch that says `Fixes #N`. If the advice is wrong, it comments why and adds `factory:needs-shadman` instead.
 4. `pr-gate.yml` runs lint and both type checks. Vercel builds the preview.
-5. Shadman merges or closes the PR.
+5. If both are green, the job merges the PR and checks the live site.
 
 A `factory:growth` issue starts with two lines:
 

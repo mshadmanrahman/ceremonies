@@ -1,5 +1,5 @@
 # Factory gate for every pull request into main: lint and type checks. Vercel builds the preview.
-# It only reports. Shadman merges by hand.
+# It only reports; nothing here merges. The daily Claude job merges its own PR when this is green.
 name: pr-gate
 
 on:
