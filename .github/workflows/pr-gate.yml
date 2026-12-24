@@ -1,0 +1,37 @@
+# Factory gate for every pull request into main: lint and type checks. Vercel builds the preview.
+# It only reports. Shadman merges by hand.
+name: pr-gate
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Protected paths (factory branches only)
+        if: startsWith(github.head_ref, 'factory/')
+        run: |
+          hits=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -E '^(party/|drizzle|wrangler|package|\.github/|factory/|scripts/|src/proxy\.ts|src/app/(api|sign-in|sign-up)/|src/lib/(db|jira)/|next\.config)|billing|stripe|checkout' || true)
+          if [ -n "$hits" ]; then echo "Needs a person, not the factory:"; echo "$hits"; exit 1; fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npx tsc --noEmit
+      - run: npm run typecheck:party
+      - run: node --test factory/pickup.test.mjs
