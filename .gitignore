@@ -55,3 +55,6 @@ promo/src/music.mp3
 
 # Dogfood test screenshots (regenerated)
 dogfood-output/
+
+# working notes stay on the machine that wrote them
+/progress*.md
