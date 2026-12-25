@@ -44,10 +44,18 @@ async function settle(
   return state;
 }
 
+// The room shows everyone a public id made from the private key, so learn it from the sync.
+const ids: Record<string, string> = {};
+const id = (key: string) => ids[key];
+
 async function connect(party: string, room: string, query: string): Promise<WebSocket> {
   const ws = new WebSocket(`ws://${HOST}/parties/${party}/${room}?${query}`);
   await new Promise<void>((resolve, reject) => {
-    ws.addEventListener("message", () => resolve(), { once: true });
+    ws.addEventListener("message", (e) => {
+      const key = new URLSearchParams(query).get("anonId");
+      if (key) ids[key] = JSON.parse(String(e.data)).you;
+      resolve();
+    }, { once: true });
     ws.addEventListener("error", () => reject(new Error(`connect failed: ${query}`)), { once: true });
   });
   return ws;
@@ -72,33 +80,33 @@ async function testEstimationFacilitatorStability() {
   const R = `est-stability-${RUN}`;
 
   const a = await connect(P, R, "name=Facilitator&anonId=fac-1");
-  let s = await settle(P, R, (x) => x.facilitatorId === "fac-1");
-  assert.equal(s.facilitatorId, "fac-1", "first estimation joiner is facilitator");
+  let s = await settle(P, R, (x) => x.facilitatorId === id("fac-1"));
+  assert.equal(s.facilitatorId, id("fac-1"), "first estimation joiner is facilitator");
 
   const b = await connect(P, R, "name=Teammate&anonId=team-1");
   s = await settle(P, R);
-  assert.equal(s.facilitatorId, "fac-1", "later estimation joiner must not steal facilitator");
+  assert.equal(s.facilitatorId, id("fac-1"), "later estimation joiner must not steal facilitator");
 
   await close(a);
   s = await settle(P, R);
-  assert.equal(s.facilitatorId, "fac-1", "estimation facilitator remains assigned while disconnected");
+  assert.equal(s.facilitatorId, id("fac-1"), "estimation facilitator remains assigned while disconnected");
 
   send(b, {
     type: "LOAD_TICKET",
     ticket: { ref: "BUG-1", title: "Should not load" },
-    facilitatorId: "team-1",
+    facilitatorId: id("team-1"),
   });
   s = await settle(P, R);
   assert.equal(s.ticket ?? null, null, "non-facilitator cannot act after facilitator disconnects");
 
   const a2 = await connect(P, R, "name=Facilitator&anonId=fac-1");
   s = await settle(P, R);
-  assert.equal(s.facilitatorId, "fac-1", "estimation facilitator reclaims on reconnect via stable id");
+  assert.equal(s.facilitatorId, id("fac-1"), "estimation facilitator reclaims on reconnect via stable id");
 
   send(a2, {
     type: "LOAD_TICKET",
     ticket: { ref: "BUG-2", title: "Can load" },
-    facilitatorId: "fac-1",
+    facilitatorId: id("fac-1"),
   });
   s = await settle(P, R, (x) => x.ticket?.ref === "BUG-2");
   assert.equal(s.ticket?.ref, "BUG-2", "reconnected facilitator can continue ceremony");
@@ -107,13 +115,13 @@ async function testEstimationFacilitatorStability() {
   await close(a2);
   s = await settle(P, R);
   assert(
-    s.participants.some((p) => p.id === "fac-1"),
+    s.participants.some((p) => p.id === id("fac-1")),
     "estimation overlapping reconnect does not remove still-connected participant",
   );
 
-  send(a3, { type: "TRANSFER_FACILITATION", targetId: "team-1", facilitatorId: "fac-1" });
-  s = await settle(P, R, (x) => x.facilitatorId === "team-1");
-  assert.equal(s.facilitatorId, "team-1", "estimation transfer is explicit and works");
+  send(a3, { type: "TRANSFER_FACILITATION", targetId: id("team-1"), facilitatorId: id("fac-1") });
+  s = await settle(P, R, (x) => x.facilitatorId === id("team-1"));
+  assert.equal(s.facilitatorId, id("team-1"), "estimation transfer is explicit and works");
 
   await close(a3);
   await close(b);
@@ -124,34 +132,34 @@ async function testRetroFacilitatorStability() {
   const R = `retro-stability-${RUN}`;
 
   const a = await connect(P, R, "name=Facilitator&anonId=fac-1&userId=creator");
-  let s = await settle(P, R, (x) => x.facilitatorId === "fac-1");
-  assert.equal(s.facilitatorId, "fac-1", "first retro joiner is facilitator");
+  let s = await settle(P, R, (x) => x.facilitatorId === id("fac-1"));
+  assert.equal(s.facilitatorId, id("fac-1"), "first retro joiner is facilitator");
 
-  send(a, { type: "START_RETRO", facilitatorId: "fac-1", createdBy: "creator", previousActions: [] });
+  send(a, { type: "START_RETRO", facilitatorId: id("fac-1"), createdBy: "creator", previousActions: [] });
   s = await settle(P, R, (x) => x.phase === "writing");
   assert.equal(s.phase, "writing", "retro starts end-to-end from facilitator");
 
   const b = await connect(P, R, "name=Teammate&anonId=team-1");
   s = await settle(P, R);
-  assert.equal(s.facilitatorId, "fac-1", "later retro joiner must not steal facilitator");
+  assert.equal(s.facilitatorId, id("fac-1"), "later retro joiner must not steal facilitator");
 
   const creatorSecondBrowser = await connect(P, R, "name=CreatorOtherBrowser&anonId=creator-other&userId=creator");
   s = await settle(P, R);
-  assert.equal(s.facilitatorId, "fac-1", "creator identity joining later must not override active facilitator");
+  assert.equal(s.facilitatorId, id("fac-1"), "creator identity joining later must not override active facilitator");
 
   await close(a);
   s = await settle(P, R);
-  assert.equal(s.facilitatorId, "fac-1", "retro facilitator remains assigned while disconnected");
+  assert.equal(s.facilitatorId, id("fac-1"), "retro facilitator remains assigned while disconnected");
 
-  send(b, { type: "ADVANCE_PHASE", facilitatorId: "team-1" });
+  send(b, { type: "ADVANCE_PHASE", facilitatorId: id("team-1") });
   s = await settle(P, R);
   assert.equal(s.phase, "writing", "non-facilitator cannot advance after facilitator disconnects");
 
   const a2 = await connect(P, R, "name=Facilitator&anonId=fac-1&userId=creator");
   s = await settle(P, R);
-  assert.equal(s.facilitatorId, "fac-1", "retro facilitator reclaims on reconnect via stable id");
+  assert.equal(s.facilitatorId, id("fac-1"), "retro facilitator reclaims on reconnect via stable id");
 
-  send(a2, { type: "ADVANCE_PHASE", facilitatorId: "fac-1" });
+  send(a2, { type: "ADVANCE_PHASE", facilitatorId: id("fac-1") });
   s = await settle(P, R, (x) => x.phase === "grouping");
   assert.equal(s.phase, "grouping", "reconnected facilitator can continue retro");
 
@@ -159,13 +167,13 @@ async function testRetroFacilitatorStability() {
   await close(a2);
   s = await settle(P, R);
   assert(
-    s.participants.some((p) => p.id === "fac-1"),
+    s.participants.some((p) => p.id === id("fac-1")),
     "retro overlapping reconnect does not remove still-connected participant",
   );
 
-  send(a3, { type: "TRANSFER_FACILITATION", targetId: "team-1", facilitatorId: "fac-1" });
-  s = await settle(P, R, (x) => x.facilitatorId === "team-1");
-  assert.equal(s.facilitatorId, "team-1", "retro transfer is explicit and works");
+  send(a3, { type: "TRANSFER_FACILITATION", targetId: id("team-1"), facilitatorId: id("fac-1") });
+  s = await settle(P, R, (x) => x.facilitatorId === id("team-1"));
+  assert.equal(s.facilitatorId, id("team-1"), "retro transfer is explicit and works");
 
   await close(creatorSecondBrowser);
   await close(a3);

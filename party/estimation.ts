@@ -6,6 +6,7 @@ import {
   type EstimationEvent,
 } from "../src/lib/state-machines/estimation";
 import { claimSyncAnalytics, markExistingRoom } from "./analytics";
+import { loadSalt, migrateId, publicIdFor } from "./identity";
 
 /**
  * PartyServer (Cloudflare Durable Object) server for estimation rooms.
@@ -25,12 +26,13 @@ interface ConnectionState {
 
 export class EstimationServer extends Server<Env> {
   state: EstimationState = createInitialState("");
-
+  private salt = "";
 
   async onStart() {
+    this.salt = await loadSalt(this.ctx.storage);
     const saved = await this.ctx.storage.get<EstimationState>("state");
     if (saved) {
-      this.state = saved;
+      this.state = this.withPublicIds(saved);
       await markExistingRoom(this.ctx.storage);
     }
   }
@@ -38,9 +40,11 @@ export class EstimationServer extends Server<Env> {
   async onConnect(conn: Connection, ctx: ConnectionContext) {
     const url = new URL(ctx.request.url);
     const name = url.searchParams.get("name") ?? "Anonymous";
-    // Use a client-stable participant id so reconnects do not accidentally
-    // transfer facilitation to whoever happens to join next.
-    const participantId = url.searchParams.get("anonId") ?? conn.id;
+    // The client's persisted key is private. The public id made from it is stable,
+    // so a reconnect does not transfer facilitation to whoever happens to join
+    // next. Never send privateKey to any client.
+    const privateKey = url.searchParams.get("anonId") || crypto.randomUUID();
+    const participantId = publicIdFor(privateKey, this.salt);
 
     conn.setState({
       participantId,
@@ -64,7 +68,7 @@ export class EstimationServer extends Server<Env> {
     }
 
     await this.persist();
-    const analytics = await claimSyncAnalytics(this.ctx.storage, participantId);
+    const analytics = await claimSyncAnalytics(this.ctx.storage, privateKey);
 
     // Send full state to the new connection
     conn.send(
@@ -232,6 +236,17 @@ export class EstimationServer extends Server<Env> {
     console.log(
       `[estimation] Saved session ${result.sessionId} for room ${this.name}`,
     );
+  }
+
+  /** Rooms saved before public ids existed hold private keys. Swap every one. */
+  private withPublicIds(saved: EstimationState): EstimationState {
+    const toPublic = (id: string) => migrateId(id, this.salt);
+    return {
+      ...saved,
+      facilitatorId: toPublic(saved.facilitatorId),
+      participants: saved.participants.map((p) => ({ ...p, id: toPublic(p.id) })),
+      votes: saved.votes.map((v) => ({ ...v, odiedId: toPublic(v.odiedId) })),
+    };
   }
 
   private isParticipantConnected(participantId: string): boolean {

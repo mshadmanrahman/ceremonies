@@ -8,6 +8,7 @@ import {
   type RetroCard,
 } from "../src/lib/state-machines/retro";
 import { claimSyncAnalytics, markExistingRoom } from "./analytics";
+import { loadSalt, migrateId, publicIdFor } from "./identity";
 
 /**
  * PartyServer (Cloudflare Durable Object) server for retro rooms.
@@ -24,7 +25,7 @@ import { claimSyncAnalytics, markExistingRoom } from "./analytics";
 interface ConnectionState {
   participantId: string;
   participantName: string;
-  anonymousId: string; // unique per connection, never revealed
+  anonymousId: string; // public id, sent only to its owner on cards and votes
   userId: string | null; // Clerk userId, null for anonymous participants
 }
 
@@ -42,12 +43,14 @@ const LEAVE_GRACE_MS = 15_000;
 export class RetroServer extends Server<Env> {
   state: RetroState = createInitialState("");
   timerInterval: ReturnType<typeof setInterval> | null = null;
+  private salt = "";
   /** Ephemeral set of participantIds currently typing. Never persisted. */
   private typingParticipants: Set<string> = new Set();
   /** Leave timers for participants inside the grace period. Never persisted. */
   private pendingLeaves = new Map<string, ReturnType<typeof setTimeout>>();
 
   async onStart() {
+    this.salt = await loadSalt(this.ctx.storage);
     const saved = await this.ctx.storage.get<RetroState>("state");
     if (saved) {
       await markExistingRoom(this.ctx.storage);
@@ -59,7 +62,7 @@ export class RetroServer extends Server<Env> {
       );
       // Migrate old state that may not have cardPositions or renamedLabels
       this.state = {
-        ...saved,
+        ...this.withPublicIds(saved),
         participants: [],
         facilitatorAwaySince:
           facilitatorWasListed && saved.facilitatorAwaySince == null
@@ -81,10 +84,11 @@ export class RetroServer extends Server<Env> {
   async onConnect(conn: Connection, ctx: ConnectionContext) {
     const url = new URL(ctx.request.url);
     const name = url.searchParams.get("name") ?? "Anonymous";
-    // Reuse the client's persisted anonymousId for session continuity across reconnects.
-    // Also use it as the participantId so reconnects do not accidentally transfer
-    // facilitation to whoever happens to join next.
-    const anonymousId = url.searchParams.get("anonId") || generateId();
+    // The client's persisted key is private. The public id made from it is stable,
+    // so a reconnect keeps their cards and does not transfer facilitation to
+    // whoever happens to join next. Never send privateKey to any client.
+    const privateKey = url.searchParams.get("anonId") || crypto.randomUUID();
+    const anonymousId = publicIdFor(privateKey, this.salt);
     const participantId = anonymousId;
     // Clerk userId forwarded by the client; null for anonymous participants
     const userId = url.searchParams.get("userId") ?? null;
@@ -130,7 +134,7 @@ export class RetroServer extends Server<Env> {
     }
 
     await this.persist();
-    const analytics = await claimSyncAnalytics(this.ctx.storage, participantId);
+    const analytics = await claimSyncAnalytics(this.ctx.storage, privateKey);
 
     // Send full state + identity to new connection
     conn.send(
@@ -372,7 +376,7 @@ export class RetroServer extends Server<Env> {
           return new Response("Missing state", { status: 400 });
         }
         this.state = {
-          ...saved,
+          ...this.withPublicIds(saved),
           cardPositions: saved.cardPositions ?? {},
           renamedLabels: saved.renamedLabels ?? {},
         };
@@ -480,9 +484,22 @@ export class RetroServer extends Server<Env> {
     return false;
   }
 
+  /** Rooms saved before public ids existed hold private keys. Swap every one. */
+  private withPublicIds(saved: RetroState): RetroState {
+    const toPublic = (id: string) => migrateId(id, this.salt);
+    return {
+      ...saved,
+      facilitatorId: toPublic(saved.facilitatorId),
+      participants: saved.participants.map((p) => ({ ...p, id: toPublic(p.id) })),
+      cards: saved.cards.map((c) => ({ ...c, anonymousId: toPublic(c.anonymousId) })),
+      votes: saved.votes.map((v) => ({ ...v, odiedId: toPublic(v.odiedId) })),
+    };
+  }
+
   /**
    * The state as one person may see it. A card's anonymousId and a vote's
    * odiedId both equal a participant ID, so only their owner receives them.
+   * createdBy lets its holder take over as facilitator, so nobody receives it.
    * While voting is open, everyone still learns who has votes left, but not
    * where the votes went: the totals stay at 0 until the last vote is in.
    */
@@ -493,6 +510,7 @@ export class RetroServer extends Server<Env> {
       voting && !getVotingStatus(participants, votes, maxVotesPerPerson).allVoted;
     return {
       ...this.state,
+      createdBy: null,
       cards: this.state.cards.map((c) =>
         c.anonymousId === viewerId ? c : { ...c, anonymousId: "" },
       ),

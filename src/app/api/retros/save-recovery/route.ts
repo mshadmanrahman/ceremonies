@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { getDb } from "@/lib/db";
-import { retros, retroCards, retroGroups, actionItems } from "@/lib/db/schema";
+import { retros, retroCards, retroGroups, actionItems, teamMembers } from "@/lib/db/schema";
 import { normalizeTitle, type RetroState } from "@/lib/state-machines/retro";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 /**
  * POST /api/retros/save-recovery
@@ -37,10 +37,20 @@ export async function POST(req: Request) {
     return NextResponse.json({ retroId: existing[0].id, alreadySaved: true });
   }
 
+  // The team ID is in the room link, so it proves nothing. Someone outside the
+  // team still keeps the retro in their own history, just not in the team's.
+  const [membership] = state.teamId
+    ? await db
+        .select({ role: teamMembers.role })
+        .from(teamMembers)
+        .where(and(eq(teamMembers.teamId, state.teamId), eq(teamMembers.userId, userId)))
+        .limit(1)
+    : [];
+
   const [retro] = await db
     .insert(retros)
     .values({
-      teamId: state.teamId ?? null,
+      teamId: membership ? state.teamId : null,
       roomCode,
       title: normalizeTitle(state.title),
       status: "closed",

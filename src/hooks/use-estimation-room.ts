@@ -1,5 +1,6 @@
 "use client";
 
+import { createParticipantKey } from "@/lib/participant-key";
 import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import usePartySocket from "partysocket/react";
 import type {
@@ -18,10 +19,6 @@ interface UseEstimationRoomOptions {
 }
 
 type SaveResult = "idle" | "saving" | "saved" | "error";
-
-function generateId(): string {
-  return Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
-}
 
 interface UseEstimationRoomResult {
   readonly state: EstimationState | null;
@@ -64,7 +61,7 @@ export function useEstimationRoom({
     const key = `estimation-anon-${roomId}`;
     let id = localStorage.getItem(key);
     if (!id) {
-      id = generateId();
+      id = createParticipantKey();
       localStorage.setItem(key, id);
     }
     return id;

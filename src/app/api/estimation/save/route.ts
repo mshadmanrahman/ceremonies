@@ -2,7 +2,8 @@ import { NextResponse, after } from "next/server";
 import { trackServerEvent } from "@/lib/analytics-server";
 import { auth } from "@clerk/nextjs/server";
 import { getDb } from "@/lib/db";
-import { estimationSessions, estimationResults } from "@/lib/db/schema";
+import { estimationSessions, estimationResults, teamMembers } from "@/lib/db/schema";
+import { and, eq } from "drizzle-orm";
 
 /**
  * POST /api/estimation/save
@@ -58,9 +59,20 @@ export async function POST(req: Request) {
   }
 
   // Normalize empty string teamId to null (PartyKit sends "" when no team)
-  const teamId = body.teamId || null;
+  let teamId = body.teamId || null;
 
   const db = getDb();
+
+  // The team ID is in the room link, so it proves nothing. Someone outside the
+  // team still keeps the session in their own history, just not in the team's.
+  if (teamId && !isInternalCall) {
+    const [membership] = await db
+      .select({ role: teamMembers.role })
+      .from(teamMembers)
+      .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, userId)))
+      .limit(1);
+    if (!membership) teamId = null;
+  }
 
   const [session] = await db
     .insert(estimationSessions)

@@ -77,6 +77,33 @@ async function join_(page, button) {
 const click = (page, name) => page.getByRole("button", { name }).first().click();
 const sees = (page, text) => page.getByText(text).filter({ visible: true }).first().waitFor();
 
+const statesOf = (page) => page.frames_.flatMap((f) => { try { return [JSON.parse(f).state ?? {}]; } catch { return []; } });
+/** Joins a room without a page, sending whatever key we like, and returns the first sync. */
+function joinRaw(party, room, name, key) {
+  return new Promise((ok, no) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${ROOMS}/parties/${party}/${room}?${new URLSearchParams({ name, anonId: key })}`);
+    const timer = setTimeout(() => { ws.close(); no(new Error(`${name} got no answer from the room`)); }, 10_000);
+    ws.onmessage = (e) => {
+      const d = JSON.parse(e.data);
+      if (d.type === "sync") { clearTimeout(timer); ws.close(); ok(d); }
+    };
+  });
+}
+/** What Bob is told about Alice must not let him join as her. Her own key must. */
+async function cannotPoseAs(alice, bob, party, keyName) {
+  const room = new URL(alice.url()).pathname.split("/").pop();
+  const key = await alice.evaluate((k) => localStorage.getItem(k), `${keyName}-${room}`);
+  must(key, "Alice's browser has no private key for this room");
+  must(!bob.frames_.some((f) => f.includes(key)), "Alice's private key was sent to Bob's browser");
+  const shownId = statesOf(bob).flatMap((s) => s.participants ?? []).findLast((p) => p.name === "Alice")?.id;
+  must(shownId, "Bob's browser was never told about Alice");
+  const thief = await joinRaw(party, room, "Mallory", shownId);
+  must(thief.you !== shownId, "joining with the id everyone sees made Mallory into Alice");
+  must(thief.state.facilitatorId !== thief.you, "Mallory took over the room");
+  const again = await joinRaw(party, room, "Alice", key);
+  must(again.you === shownId, "Alice's own browser did not come back as Alice");
+}
+
 try {
   await new Promise((ok, no) => catcher.once("error", no).listen(CATCHER, ok));
   const envFile = join(tmp, "rooms.env");
@@ -122,6 +149,10 @@ try {
     const open = await fetch(`http://127.0.0.1:${ROOMS}/parties/retro/${new URL(alice.url()).pathname.split("/").pop()}`).then((r) => r.json());
     must(open.cards?.length === 2, "the room address did not return the two cards");
     must(!known(open).length, `the room's web address gives away the authors: ${known(open)}`);
+  });
+  await check("Retro: nobody can join as Alice with the id they see, but her own browser can", async () => {
+    await cannotPoseAs(alice, bob, "retro", "retro-anon");
+    must(!statesOf(bob).some((s) => s.createdBy), "Bob's browser was sent the creator's account id");
   });
   await check("Retro: the room says someone is typing, never who", async () => {
     const msgs = bob.frames_.flatMap((f) => { try { return [JSON.parse(f)]; } catch { return []; } });
@@ -202,6 +233,9 @@ try {
     await pick(bob, "8");
     await click(alice, "Reveal cards");
     for (const p of [alice, bob]) await until(async () => { const t = await p.locator(".card-flip-inner.flipped").allInnerTexts(); return t.join().includes("5") && t.join().includes("8"); }, `${p.who} did not see both votes after the reveal`);
+  });
+  await check("Estimate: nobody can join as Alice with the id they see, but her own browser can", async () => {
+    await cannotPoseAs(alice, bob, "main", "estimation-anon");
   });
   await check("No page errors, and the phone never scrolls sideways", async () => {
     must(![...alice.errors, ...bob.errors].length, [...alice.errors, ...bob.errors].join(" | "));

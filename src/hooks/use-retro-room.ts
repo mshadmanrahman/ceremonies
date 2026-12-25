@@ -1,5 +1,6 @@
 "use client";
 
+import { createParticipantKey } from "@/lib/participant-key";
 import { useState, useCallback, useRef, useEffect } from "react";
 import usePartySocket from "partysocket/react";
 import type {
@@ -155,7 +156,7 @@ export function useRetroRoom({
     const key = `retro-anon-${roomId}`;
     let id = localStorage.getItem(key);
     if (!id) {
-      id = generateId();
+      id = createParticipantKey();
       localStorage.setItem(key, id);
     }
     return id;
