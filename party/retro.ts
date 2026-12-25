@@ -44,6 +44,7 @@ const LEAVE_GRACE_MS = 15_000;
 export class RetroServer extends Server<Env> {
   state: RetroState = createInitialState("");
   timerInterval: ReturnType<typeof setInterval> | null = null;
+  private saving = false;
   private salt = "";
   /** Ephemeral set of participantIds currently typing. Never persisted. */
   private typingParticipants: Set<string> = new Set();
@@ -268,16 +269,17 @@ export class RetroServer extends Server<Env> {
         this.stopTimerInterval();
       }
 
+      const justClosed =
+        nextState.phase === "closed" && this.state.phase !== "closed";
+
       this.state = nextState;
       await this.persist();
       this.broadcastState();
 
-      // Save to DB when retro closes (teamId optional — anonymous retros save too)
-      if (nextState.phase === "closed") {
-        this.saveToDatabase().catch((err) => {
-          console.error("[retro] Failed to save to DB:", err);
-          this.broadcast(JSON.stringify({ type: "save_error" }));
-        });
+      // Only the facilitator can close, so the sender is the facilitator. If
+      // they are signed out, the retro waits in the room until they sign in.
+      if (justClosed && connState.userId) {
+        await this.saveToHistory(connState.userId);
       }
     }
   }
@@ -432,30 +434,44 @@ export class RetroServer extends Server<Env> {
 
   // ── DB Persistence ──
 
-  private async saveToDatabase() {
-    // Call the Next.js API route to persist the retro
-    const apiHost =
-      (this.env.NEXT_PUBLIC_APP_URL as string) ?? "http://localhost:3456";
-    const secret = (this.env.INTERNAL_API_SECRET as string) ?? "";
-    const res = await fetch(`${apiHost}/api/retros/save`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Internal-Secret": secret,
-      },
-      body: JSON.stringify({
-        roomCode: this.name,
-        teamId: this.state.teamId,
-        createdBy: this.state.createdBy,
-        state: this.state,
-      }),
-    });
-    if (!res.ok) {
-      const text = await res.text();
-      throw new Error(`Save failed (${res.status}): ${text}`);
+  /**
+   * Save the closed retro under the facilitator's proven account. Callers must
+   * have checked that `userId` belongs to the facilitator. Only the facilitator
+   * hears about a failure, because only they can try again.
+   */
+  private async saveToHistory(userId: string) {
+    if (this.state.phase !== "closed" || this.state.saved || this.saving) return;
+    this.saving = true;
+    try {
+      const apiHost =
+        (this.env.NEXT_PUBLIC_APP_URL as string) ?? "http://localhost:3456";
+      const res = await fetch(`${apiHost}/api/retros/save`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Internal-Secret": (this.env.INTERNAL_API_SECRET as string) ?? "",
+        },
+        body: JSON.stringify({
+          roomCode: this.name,
+          createdBy: userId,
+          state: this.state,
+        }),
+      });
+      if (!res.ok) throw new Error(`${res.status}: ${await res.text()}`);
+      this.state = { ...this.state, saved: true };
+      await this.persist();
+      this.broadcastState();
+    } catch (err) {
+      console.error("[retro] Failed to save:", err);
+      for (const conn of this.getConnections()) {
+        const cs = conn.state as ConnectionState | undefined;
+        if (cs?.participantId === this.state.facilitatorId) {
+          conn.send(JSON.stringify({ type: "save_error" }));
+        }
+      }
+    } finally {
+      this.saving = false;
     }
-    const data = (await res.json()) as { retroId?: string };
-    console.log(`[retro] Saved retro ${data.retroId} for room ${this.name}`);
   }
 
   // ── Helpers ──
@@ -481,20 +497,25 @@ export class RetroServer extends Server<Env> {
     conn.setState({ ...connState, userId } satisfies ConnectionState);
 
     if (
-      userId !== this.state.createdBy ||
-      this.state.facilitatorLocked ||
-      this.state.facilitatorId === connState.participantId ||
-      this.isCreatorConnectedAsFacilitator(conn.id)
+      userId === this.state.createdBy &&
+      !this.state.facilitatorLocked &&
+      this.state.facilitatorId !== connState.participantId &&
+      !this.isCreatorConnectedAsFacilitator(conn.id)
     ) {
-      return;
+      this.state = {
+        ...this.state,
+        facilitatorId: connState.participantId,
+        facilitatorAwaySince: null,
+      };
+      await this.persist();
+      this.broadcastState();
     }
-    this.state = {
-      ...this.state,
-      facilitatorId: connState.participantId,
-      facilitatorAwaySince: null,
-    };
-    await this.persist();
-    this.broadcastState();
+
+    // A facilitator who closed the retro signed out has now signed in, or is
+    // trying again after a failed save.
+    if (this.state.facilitatorId === connState.participantId) {
+      await this.saveToHistory(userId);
+    }
   }
 
   /** True when the facilitator is a live connection (other than `excludeId`) owned by the creator. */

@@ -17,9 +17,9 @@ It takes about one minute, starts and stops its own server, and leaves the live 
 
 1. Alice starts a retro on a computer. Bob joins from the link on a phone.
 2. Both add a card. The script reads the raw messages Bob's browser receives and fails if any of them says who wrote Alice's card or who is typing.
-3. They group, vote, discuss, add an action and close the retro. The script fails if the raw messages say who voted for what, then checks what would be saved.
+3. They group, vote, discuss, add an action and close the retro. The script fails if the raw messages say who voted for what, then checks the save: a signed-out facilitator is offered an account and nothing is saved until they sign in. A guest never saves.
 4. It opens the two search pages and checks that each one starts a new room.
-5. Mallory claims to be the retro's creator in seven ways, and each must fail. A pass signed by the site must work, and saved sessions must belong to the account it proves.
+5. Mallory claims to be the retro's creator in seven ways, and each must fail. A pass signed by the site must work, and saved sessions must belong to the account it proves. A retro whose facilitator is signed out must not be saved.
 6. They estimate a story. Votes must stay hidden in the raw messages until the reveal.
 7. It fails on any page error or sideways scroll on the phone.
 

@@ -1,4 +1,5 @@
 import { NextResponse, after } from "next/server";
+import { and, eq } from "drizzle-orm";
 import { trackServerEvent } from "@/lib/analytics-server";
 import { getDb } from "@/lib/db";
 import {
@@ -6,49 +7,88 @@ import {
   retroCards,
   retroGroups,
   actionItems,
+  teamMembers,
 } from "@/lib/db/schema";
 import { normalizeTitle, type RetroState } from "@/lib/state-machines/retro";
 
 /**
  * POST /api/retros/save
  *
- * Called by the PartyKit server when a retro closes.
- * Persists the entire retro state to Neon Postgres.
- * This enables The Haunting (loading previous action items).
+ * Called by the room server once a retro is closed and its facilitator has
+ * proven their account. That account owns the saved retro; nobody else can save
+ * it. Persisting it also enables The Haunting (loading previous action items).
  *
  * Authenticated via X-Internal-Secret header (server-to-server only).
+ * Safe to call twice: a room is saved once.
  */
 export async function POST(req: Request) {
   const internalSecret = req.headers.get("X-Internal-Secret");
   if (!internalSecret || internalSecret !== process.env.INTERNAL_API_SECRET) {
-    return NextResponse.json(
-      { error: "Unauthorized" },
-      { status: 401 }
-    );
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const body = (await req.json()) as {
+  const { roomCode, createdBy, state } = (await req.json()) as {
     roomCode: string;
-    teamId: string;
     createdBy?: string | null;
     state: RetroState;
   };
+  if (!createdBy) {
+    return NextResponse.json(
+      { error: "The facilitator must be signed in to save" },
+      { status: 400 },
+    );
+  }
 
-  const { roomCode, state } = body;
-  // Normalize empty string teamId to null (PartyKit sends "" when no team)
-  const teamId = body.teamId || null;
-  // Normalize missing/null createdBy so the NOT NULL constraint never fails.
-  // Retros started before Clerk fully loaded will land as "anonymous" rather
-  // than silently dropping the row.
-  const createdBy = body.createdBy || "anonymous";
-
-  // Create the retro record
   const db = getDb();
 
-  const [retro] = await db
-    .insert(retros)
-    .values({
-      teamId,
+  const [existing] = await db
+    .select({ id: retros.id, createdBy: retros.createdBy })
+    .from(retros)
+    .where(eq(retros.roomCode, roomCode))
+    .limit(1);
+  if (existing) {
+    // Retros closed by a signed-out facilitator used to be stored without an
+    // owner. The room has now proven who the facilitator is, so it is theirs.
+    if (existing.createdBy === "anonymous") {
+      await db
+        .update(retros)
+        .set({ createdBy })
+        .where(eq(retros.id, existing.id));
+    }
+    return NextResponse.json({ retroId: existing.id, alreadySaved: true });
+  }
+
+  // The team ID comes from the room link, so it proves nothing. A facilitator
+  // from outside the team keeps the retro in their own history only.
+  const [membership] = state.teamId
+    ? await db
+        .select({ teamId: teamMembers.teamId })
+        .from(teamMembers)
+        .where(
+          and(
+            eq(teamMembers.teamId, state.teamId),
+            eq(teamMembers.userId, createdBy),
+          ),
+        )
+        .limit(1)
+    : [];
+
+  // IDs are made here so everything goes in as one batch: a save that fails
+  // halfway leaves nothing behind, and trying again starts clean.
+  const retroId = crypto.randomUUID();
+  const groupIds = new Map(state.groups.map((g) => [g.id, crypto.randomUUID()]));
+  // Groups hold card IDs; cards do not carry their group.
+  const cardGroupIds = new Map(
+    state.groups.flatMap((g) =>
+      (g.cardIds ?? []).map((cardId) => [cardId, groupIds.get(g.id)!] as const),
+    ),
+  );
+  const ranked = state.rankedGroupIds ?? [];
+
+  await db.batch([
+    db.insert(retros).values({
+      id: retroId,
+      teamId: membership?.teamId ?? null,
       roomCode,
       title: normalizeTitle(state.title),
       status: "closed",
@@ -57,69 +97,56 @@ export async function POST(req: Request) {
       cardCount: state.cards.length,
       groupCount: state.groups.length,
       actionCount: state.actionItems.length,
-    })
-    .returning();
-
-  // Save groups first so we can link cards and action items to their DB group IDs.
-  // (Groups in PartyKit state hold cardIds; cards do not carry groupId.)
-  const groupIdMap = new Map<string, string>(); // partykit group ID → DB group ID
-  const cardIdToGroupId = new Map<string, string>(); // partykit card ID → DB group ID
-  if (state.groups.length > 0) {
-    const rankedGroupIds = state.rankedGroupIds ?? [];
-    const insertedGroups = await db
-      .insert(retroGroups)
-      .values(
-        state.groups.map((group, i) => ({
-          retroId: retro.id,
-          label: group.label,
-          voteCount: group.voteCount,
-          rank: rankedGroupIds.indexOf(group.id) + 1 || i + 1,
-        }))
-      )
-      .returning();
-
-    state.groups.forEach((group, i) => {
-      groupIdMap.set(group.id, insertedGroups[i].id);
-      for (const cardId of group.cardIds ?? []) {
-        cardIdToGroupId.set(cardId, insertedGroups[i].id);
-      }
-    });
-  }
-
-  // Save cards with their DB group IDs (cards live inside groups; ungrouped cards stay null).
-  if (state.cards.length > 0) {
-    await db.insert(retroCards).values(
-      state.cards.map((card) => ({
-        retroId: retro.id,
-        category: card.category as "happy" | "sad" | "confused",
-        text: card.text,
-        anonymousId: card.anonymousId,
-        groupId: cardIdToGroupId.get(card.id) ?? null,
-      }))
-    );
-  }
-
-  // Save action items
-  if (state.actionItems.length > 0) {
-    await db.insert(actionItems).values(
-      state.actionItems.map((item) => ({
-        retroId: retro.id,
-        groupId: item.groupId ? groupIdMap.get(item.groupId) ?? null : null,
-        text: item.text,
-        assignees: item.assignees as string[],
-        done: false,
-      }))
-    );
-  }
+    }),
+    ...(state.groups.length > 0
+      ? [
+          db.insert(retroGroups).values(
+            state.groups.map((group, i) => ({
+              id: groupIds.get(group.id),
+              retroId,
+              label: group.label,
+              voteCount: group.voteCount,
+              rank: ranked.indexOf(group.id) + 1 || i + 1,
+            })),
+          ),
+        ]
+      : []),
+    ...(state.cards.length > 0
+      ? [
+          db.insert(retroCards).values(
+            state.cards.map((card) => ({
+              retroId,
+              category: card.category as "happy" | "sad" | "confused",
+              text: card.text,
+              anonymousId: card.anonymousId,
+              groupId: cardGroupIds.get(card.id) ?? null,
+            })),
+          ),
+        ]
+      : []),
+    ...(state.actionItems.length > 0
+      ? [
+          db.insert(actionItems).values(
+            state.actionItems.map((item) => ({
+              retroId,
+              groupId: (item.groupId && groupIds.get(item.groupId)) || null,
+              text: item.text,
+              assignees: item.assignees as string[],
+              done: false,
+            })),
+          ),
+        ]
+      : []),
+  ]);
 
   after(() =>
     trackServerEvent("ceremony_saved", {
       ceremony: "retro",
-      signed_in: createdBy !== "anonymous",
+      signed_in: true,
       card_count: state.cards.length,
       action_count: state.actionItems.length,
     }),
   );
 
-  return NextResponse.json({ retroId: retro.id });
+  return NextResponse.json({ retroId });
 }

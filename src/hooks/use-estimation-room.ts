@@ -106,7 +106,7 @@ export function useEstimationRoom({
     [socket],
   );
 
-  const whenIdentified = useRoomIdentity({
+  const { whenIdentified } = useRoomIdentity({
     party: "estimation",
     roomId,
     clerkUserId,

@@ -208,10 +208,29 @@ try {
     }
     must(states.at(-1).groups.some((g) => g.voteCount > 0), "the totals never reached Bob");
   });
-  await check("Retro: closing it sends both cards and the action to be saved", async () => {
-    await until(() => saves.length > 0, "no save request arrived");
+  await check("Retro: a signed-out facilitator is offered an account, nobody else is, and nothing is saved yet", async () => {
+    await sees(alice, "This retro isn't saved yet");
+    for (const name of ["Create account and save", "I have an account"]) must(await alice.getByRole("button", { name }).isVisible(), `Alice has no "${name}" button`);
+    await alice.waitForTimeout(1000);
+    must(!(await bob.getByText(/isn't saved yet|Create account and save|Save to history/).count()), "Bob was offered the save");
+    must(saves.length === 0, `a signed-out retro was saved ${saves.length} times`);
+  });
+  await check("Retro: it saves once, whole, when the facilitator signs in, and never for a guest", async () => {
+    const room = new URL(alice.url()).pathname.split("/").pop();
+    const keyOf = (page) => page.evaluate((k) => localStorage.getItem(k), `retro-anon-${room}`);
+    await talk("retro", room, "Bob", await keyOf(bob), [pass("retro", room, "user_bob")]);
+    await alice.waitForTimeout(1000);
+    must(saves.length === 0, "a signed-in guest saved Alice's retro");
+    const signedIn = [pass("retro", room, "user_alice")];
+    await talk("retro", room, "Alice", await keyOf(alice), signedIn);
+    await until(() => saves.length > 0, "nothing was saved after Alice signed in");
+    await until(() => statesOf(alice).at(-1)?.saved, "the room never said it was saved");
+    await talk("retro", room, "Alice", await keyOf(alice), signedIn);
+    await alice.waitForTimeout(1000);
+    must(saves.length === 1, `the retro was saved ${saves.length} times`);
+    must(saves[0].createdBy === "user_alice", `saved under ${saves[0].createdBy}`);
     const sent = JSON.stringify(saves[0].state);
-    for (const t of ["Alice card about deploys", "Bob card about deploys", "Write the deploy checklist"]) must(sent.includes(t), `missing from the save: ${t}`);
+    for (const text of ["Alice card about deploys", "Bob card about deploys", "Write the deploy checklist"]) must(sent.includes(text), `missing from the save: ${text}`);
   });
 
   // ── Search pages ──
@@ -261,15 +280,23 @@ try {
       const n = saves.length, m = estimateSaves.length;
       const me = [{ ...START, createdBy: "user_victim" }, ...["grouping", "voting", "discussing", "closed"].map(() => ({ type: "ADVANCE_PHASE", facilitatorId: "x" })), { type: "CLOSE_RETRO", facilitatorId: "x" }];
       await talk("retro", room, name, name, [...messages("retro", room), ...me]);
-      await until(() => saves.length > n, `${name}'s retro was not saved`);
+      if (name === "member") await until(() => saves.length > n, "a signed-in facilitator's retro was not saved");
+      else await new Promise((ok) => setTimeout(ok, 1000));
       await talk("main", room, name, name, [...messages("estimation", room), { type: "SAVE_SESSION", teamId: "", clerkUserId: "user_victim" }]);
       must(estimateSaves.length > m, `${name}'s estimate was not saved`);
-      return [saves.at(-1).createdBy, estimateSaves.at(-1).createdBy];
+      return [saves[n]?.createdBy, estimateSaves.at(-1).createdBy];
     };
     const guest = await owner("guest", () => []);
+    must(guest[0] === undefined, `a signed-out facilitator's retro was saved under: ${guest[0]}`);
     must(!guest.includes("user_victim"), `a guest saved a session as someone else: ${guest}`);
     const signedIn = await owner("member", (party, room) => [pass(party, room, "user_member")]);
     must(signedIn.every((o) => o === "user_member"), `a signed-in person's sessions were saved under: ${signedIn}`);
+  });
+  await check("Saves: the site refuses a retro with no account, or without the room server's secret", async () => {
+    const post = (secret) => fetch(`${BASE}/api/retros/save`, { method: "POST", headers: { "Content-Type": "application/json", "X-Internal-Secret": secret }, body: JSON.stringify({ roomCode: "verify", state: {} }) });
+    const [guest, stranger] = [await post("verify"), await post("wrong")];
+    must(guest.status === 400, `a save with no account got ${guest.status}, expected 400`);
+    must(stranger.status === 401, `a save with the wrong secret got ${stranger.status}, expected 401`);
   });
   await check("A pass is only given to someone who is signed in", async () => {
     const res = await fetch(`${BASE}/api/room-pass?party=retro&room=verify`);

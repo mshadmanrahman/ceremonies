@@ -25,6 +25,7 @@ import { WritingPhase } from "@/components/retro/writing-phase";
 import { GroupingPhase } from "@/components/retro/grouping-phase";
 import { VotingPhase } from "@/components/retro/voting-phase";
 import { DiscussActPhase } from "@/components/retro/discuss-act-phase";
+import { SaveRetro } from "@/components/retro/save-retro";
 import { useRetroRoom } from "@/hooks/use-retro-room";
 import {
   getRetroStats,
@@ -46,6 +47,16 @@ export function RetroRoomClient({
   const teamId = searchParams.get("team") ?? undefined;
   const [playerName, setPlayerName] = useState("");
   const [joined, setJoined] = useState(false);
+
+  // Back from signing up to save: skip the name screen and go straight in.
+  useEffect(() => {
+    const key = rejoinKey(roomId);
+    const name = sessionStorage.getItem(key);
+    if (!name) return;
+    sessionStorage.removeItem(key);
+    setPlayerName(name);
+    setJoined(true);
+  }, [roomId]);
 
   if (!joined) {
     return (
@@ -69,6 +80,8 @@ export function RetroRoomClient({
     />
   );
 }
+
+const rejoinKey = (roomId: string) => `retro-rejoin-${roomId}`;
 
 // ── Join Screen ──
 
@@ -193,6 +206,7 @@ function RetroRoom({
     startTyping,
     stopTyping,
     saveFailed,
+    retrySave,
   } = useRetroRoom({ roomId, playerName, clerkUserId });
 
   // Unresolved items from previous retro (groups without action items)
@@ -432,10 +446,13 @@ function RetroRoom({
 
         {state.phase === "closed" && (
           <ClosedPhase
-            roomId={roomId}
             state={state}
             isFacilitator={isFacilitator}
             saveFailed={saveFailed}
+            onRetrySave={retrySave}
+            onLeaveToSignIn={() =>
+              sessionStorage.setItem(rejoinKey(roomId), playerName)
+            }
             onDone={onLeave}
           />
         )}
@@ -611,33 +628,21 @@ function LobbyPhase({
 // ── Closed Phase ──
 
 function ClosedPhase({
-  roomId,
   state,
   isFacilitator,
   saveFailed,
+  onRetrySave,
+  onLeaveToSignIn,
   onDone,
 }: {
-  roomId: string;
   state: RetroState;
   isFacilitator: boolean;
   saveFailed: boolean;
+  onRetrySave: () => void;
+  onLeaveToSignIn: () => void;
   onDone: () => void;
 }) {
   const [copied, setCopied] = useState(false);
-  const [saveStatus, setSaveStatus] = useState<
-    "idle" | "saving" | "saved" | "error"
-  >("idle");
-  const [saveError, setSaveError] = useState<string | null>(null);
-
-  // Promote to visible error state as soon as the server signals a save failure
-  useEffect(() => {
-    if (saveFailed && saveStatus === "idle") {
-      setSaveStatus("error");
-      setSaveError(
-        "Retro wasn't saved automatically. Use the button below to save it now.",
-      );
-    }
-  }, [saveFailed, saveStatus]);
   const stats = getRetroStats(state);
 
   // Build summary text grouped by topic
@@ -702,30 +707,6 @@ function ClosedPhase({
     );
   }, [state]);
 
-  const handleSaveToHistory = useCallback(async () => {
-    setSaveStatus("saving");
-    setSaveError(null);
-    try {
-      const res = await fetch("/api/retros/save-recovery", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ roomCode: roomId, state }),
-      });
-      if (!res.ok) {
-        const data = (await res
-          .json()
-          .catch(() => ({ error: `HTTP ${res.status}` }))) as {
-          error?: string;
-        };
-        throw new Error(data.error ?? `HTTP ${res.status}`);
-      }
-      setSaveStatus("saved");
-    } catch (err: unknown) {
-      setSaveError(err instanceof Error ? err.message : "Unknown error");
-      setSaveStatus("error");
-    }
-  }, [roomId, state]);
-
   return (
     <div className="stagger-in mx-auto max-w-2xl space-y-6">
       {/* Header */}
@@ -739,16 +720,13 @@ function ClosedPhase({
         </p>
       </div>
 
-      {/* Save failure warning */}
-      {saveFailed && saveStatus !== "saved" && (
-        <div className="rounded-md border-2 border-destructive/50 bg-destructive/10 p-3 text-center space-y-2">
-          <p className="text-sm font-bold text-destructive">
-            This retro wasn&apos;t saved to your history.
-          </p>
-          <p className="text-xs text-muted-foreground">
-            Click &quot;Save to history&quot; below before leaving this page.
-          </p>
-        </div>
+      {isFacilitator && (
+        <SaveRetro
+          saved={Boolean(state.saved)}
+          saveFailed={saveFailed}
+          onRetry={onRetrySave}
+          onLeaveToSignIn={onLeaveToSignIn}
+        />
       )}
 
       {/* Stats */}
@@ -846,24 +824,6 @@ function ClosedPhase({
             </Button>
           )}
         </div>
-        {saveStatus !== "saved" && (
-          <Button
-            onClick={handleSaveToHistory}
-            disabled={saveStatus === "saving"}
-            variant="outline"
-            className="w-full"
-          >
-            {saveStatus === "saving" ? "Saving..." : "Save to history"}
-          </Button>
-        )}
-        {saveStatus === "saved" && (
-          <p className="text-center text-xs font-bold text-primary">
-            Saved! Check your dashboard to see it.
-          </p>
-        )}
-        {saveStatus === "error" && saveError && (
-          <p className="text-center text-xs text-destructive">{saveError}</p>
-        )}
         <Button onClick={onDone} className="w-full">
           Done
         </Button>

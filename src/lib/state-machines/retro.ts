@@ -106,6 +106,7 @@ export interface RetroState {
   readonly paused?: boolean; // facilitator paused the retro; anyone can resume it later from the room link
   readonly facilitatorAwaySince?: number | null; // when the facilitator's last connection dropped; null while connected
   readonly title?: string | null; // facilitator-set name; null/undefined falls back to the room code
+  readonly saved?: boolean; // true once the closed retro is in the facilitator's history
 }
 
 // ── Events ──

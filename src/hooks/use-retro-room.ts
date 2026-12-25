@@ -111,6 +111,7 @@ interface UseRetroRoomResult {
 
   /** True if the automatic DB save after closing failed. Show recovery UI. */
   readonly saveFailed: boolean;
+  readonly retrySave: () => void;
 }
 
 const HEARTBEAT_MS = 20_000;
@@ -219,13 +220,41 @@ export function useRetroRoom({
     return () => clearInterval(id);
   }, [connected, send]);
 
-  const whenIdentified = useRoomIdentity({
+  const { whenIdentified, identify } = useRoomIdentity({
     party: "retro",
     roomId,
     clerkUserId,
     connected,
     socket,
   });
+
+  // ── Saving ──
+  // The room saves a closed retro as soon as its facilitator has proven their
+  // account. If the proof could not be sent, the room never hears about it, so
+  // say here that nothing was saved.
+  const waitingToSave =
+    phase === "closed" &&
+    !state?.saved &&
+    state?.facilitatorId === myId &&
+    connected &&
+    Boolean(clerkUserId);
+  useEffect(() => {
+    if (!waitingToSave) return;
+    let current = true;
+    void whenIdentified().then((sent) => {
+      if (current && !sent) setSaveFailed(true);
+    });
+    return () => {
+      current = false;
+    };
+  }, [waitingToSave, whenIdentified]);
+
+  const retrySave = useCallback(() => {
+    setSaveFailed(false);
+    void identify().then((sent) => {
+      if (!sent) setSaveFailed(true);
+    });
+  }, [identify]);
 
   // ── Lobby ──
 
@@ -523,5 +552,6 @@ export function useRetroRoom({
     claimFacilitation,
     closeRetro,
     saveFailed,
+    retrySave,
   };
 }

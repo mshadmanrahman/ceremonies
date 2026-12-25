@@ -25,10 +25,10 @@ Open a GitHub issue that says you found a security problem and asks for a privat
 | Person | May |
 |---|---|
 | Anyone with a room link | Join that room and take part, without an account |
-| Signed-in user | Create teams, and save or claim sessions |
+| Signed-in user | Create teams, and save or claim estimates |
 | Team member | Read that team's history and its last retro's action items |
-| Facilitator | Move the room through its phases |
-| The room server | Save a finished session, using `INTERNAL_API_SECRET` |
+| Facilitator | Move the room through its phases, and save the retro once signed in |
+| The room server | Send a finished session to be saved, using `INTERNAL_API_SECRET` |
 
 A room link works like a key: whoever has it can come in.
 
@@ -38,10 +38,11 @@ A room link works like a key: whoever has it can come in.
 2. Room state leaves the server only through `viewFor` in `party/`. Never send the raw state.
 3. The key a browser joins a room with is private. Other people only ever get the public id made from it (`party/identity.ts`), and that id must never work as a key. An account id only counts after the site has signed for it (`src/lib/room-pass.ts`). Never read one from a link or a message.
 4. Every address in `src/app/api/` that reads or changes a team's data checks sign-in first, then team membership. Never trust a team ID because the browser sent it.
-5. Server-to-server calls check `X-Internal-Secret`, and refuse when the secret is not set.
-6. Jira tokens are encrypted before they are stored, and never reach the browser.
-7. Secrets live in environment variables. Never put one in code, a log, an issue or a test.
-8. Never test against the live database.
+5. Only the facilitator saves a retro, and only into an account the site has signed for. It joins a team's history only if that account is on the team.
+6. Server-to-server calls check `X-Internal-Secret`, and refuse when the secret is not set.
+7. Jira tokens are encrypted before they are stored, and never reach the browser.
+8. Secrets live in environment variables. Never put one in code, a log, an issue or a test.
+9. Never test against the live database.
 
 ## What is fine
 
