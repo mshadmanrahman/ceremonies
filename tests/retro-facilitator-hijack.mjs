@@ -1,25 +1,28 @@
 /**
  * Regression: facilitator must not move to whoever reconnects first after all
  * sockets drop (retro b4xnde, 2026-09-24). Usage: node tests/retro-facilitator-hijack.mjs [host]
+ * The room must run with the same INTERNAL_API_SECRET as this script (default "verify").
  */
+import { createRoomPass } from "../src/lib/room-pass.ts";
+const SECRET = process.env.INTERNAL_API_SECRET || "verify";
 const HOST = process.argv[2] || "127.0.0.1:1999";
 const ROOM = `hijack-${Date.now().toString(36)}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // The room shows everyone a public id made from the private key, so learn it from the sync.
 const ids = {}; const id = (key) => ids[key];
 function join(name, anonId, userId) {
-  const qs = new URLSearchParams({ name, anonId }); if (userId) qs.set("userId", userId);
+  const qs = new URLSearchParams({ name, anonId });
   return new Promise((res, rej) => {
     const ws = new WebSocket(`ws://${HOST}/parties/retro/${ROOM}?${qs}`);
     const c = { ws, state: null };
-    ws.addEventListener("message", (e) => { const d = JSON.parse(e.data); if (d.state) c.state = d.state; if (d.type === "sync") { c.id = ids[anonId] = d.you; res(c); } });
+    ws.addEventListener("message", (e) => { const d = JSON.parse(e.data); if (d.state) c.state = d.state; if (d.type === "sync") { c.id = ids[anonId] = d.you; if (userId) ws.send(JSON.stringify({ type: "IDENTIFY", pass: createRoomPass(SECRET, "retro", ROOM, userId) })); res(c); } });
     ws.addEventListener("error", rej);
   });
 }
 const close = async (c) => { c.ws.close(); await sleep(400); };
 let pass = true; const check = (n, ok) => { console.log(`${ok ? "PASS" : "FAIL"}: ${n}`); pass &&= ok; };
 let shadman = await join("Shadman", "anon-shadman", "user_creator");
-shadman.ws.send(JSON.stringify({ type: "START_RETRO", facilitatorId: shadman.id, teamId: "", createdBy: "user_creator" }));
+shadman.ws.send(JSON.stringify({ type: "START_RETRO", facilitatorId: shadman.id, teamId: "" }));
 await sleep(300);
 let katja = await join("Katja", "anon-katja", "user_katja");
 await sleep(300);

@@ -2,7 +2,7 @@
 
 import { useState, useCallback, useMemo, useEffect, use } from "react";
 import { useSearchParams } from "next/navigation";
-import { useUser, useAuth } from "@clerk/nextjs";
+import { useAuth } from "@clerk/nextjs";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -460,7 +460,6 @@ function LobbyPhase({
   participants: ReadonlyArray<{ id: string; name: string }>;
   onStart: (options?: {
     teamId?: string;
-    createdBy?: string;
     previousActions?: ReadonlyArray<
       import("@/lib/state-machines/retro").PreviousAction
     >;
@@ -474,7 +473,6 @@ function LobbyPhase({
     }>,
   ) => void;
 }) {
-  const { user } = useUser();
   const [previousActions, setPreviousActions] = useState<
     ReadonlyArray<import("@/lib/state-machines/retro").PreviousAction>
   >([]);
@@ -540,7 +538,6 @@ function LobbyPhase({
   const handleStart = () => {
     onStart({
       teamId,
-      createdBy: user?.id,
       previousActions: previousActions.length > 0 ? previousActions : undefined,
     });
   };

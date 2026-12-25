@@ -3,6 +3,7 @@
 import { createParticipantKey } from "@/lib/participant-key";
 import { useState, useCallback, useRef, useEffect } from "react";
 import usePartySocket from "partysocket/react";
+import { useRoomIdentity } from "@/hooks/use-room-identity";
 import type {
   RetroState,
   CardCategory,
@@ -17,8 +18,8 @@ import { trackRoomSync } from "@/lib/analytics";
 interface UseRetroRoomOptions {
   readonly roomId: string;
   readonly playerName: string;
-  /** Clerk userId of the signed-in user. When provided the server uses it to
-   *  promote the room creator to facilitator on join. */
+  /** Clerk userId of the signed-in user. When set, the hook proves it to the
+   *  room, which can then give the creator facilitation back. */
   readonly clerkUserId?: string | null;
 }
 
@@ -39,7 +40,6 @@ interface UseRetroRoomResult {
   // Lobby
   readonly startRetro: (options?: {
     teamId?: string;
-    createdBy?: string;
     previousActions?: ReadonlyArray<PreviousAction>;
   }) => void;
 
@@ -169,9 +169,6 @@ export function useRetroRoom({
     query: {
       name: playerName,
       anonId: persistedAnonId,
-      // Forward the Clerk userId so the server can promote the room creator
-      // to facilitator on join. Omit when not signed in.
-      ...(clerkUserId ? { userId: clerkUserId } : {}),
     },
     onOpen() {
       setConnected(true);
@@ -222,23 +219,32 @@ export function useRetroRoom({
     return () => clearInterval(id);
   }, [connected, send]);
 
+  const whenIdentified = useRoomIdentity({
+    party: "retro",
+    roomId,
+    clerkUserId,
+    connected,
+    socket,
+  });
+
   // ── Lobby ──
 
   const startRetro = useCallback(
     (options?: {
       teamId?: string;
-      createdBy?: string;
       previousActions?: ReadonlyArray<PreviousAction>;
     }) => {
-      send({
-        type: "START_RETRO",
-        facilitatorId: myId,
-        teamId: options?.teamId,
-        createdBy: options?.createdBy,
-        previousActions: options?.previousActions,
-      });
+      // The room records the proven account as the creator, so prove it first.
+      void whenIdentified().then(() =>
+        send({
+          type: "START_RETRO",
+          facilitatorId: myId,
+          teamId: options?.teamId,
+          previousActions: options?.previousActions,
+        }),
+      );
     },
-    [send, myId],
+    [send, myId, whenIdentified],
   );
 
   // ── Haunting ──

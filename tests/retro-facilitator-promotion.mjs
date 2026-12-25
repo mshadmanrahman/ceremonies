@@ -5,8 +5,9 @@
  * reclaims facilitator on join, even if another participant joined first.
  *
  * Scenarios tested:
- *   1. Anonymous participant A joins first and becomes facilitator (fallback).
- *   2. Creator participant B joins with userId matching state.createdBy.
+ *   1. The creator starts the retro on one device and leaves. Guest A joins and
+ *      does not become facilitator, even when A claims the creator's userId.
+ *   2. The creator returns on another device as B, with a signed pass.
  *      Facilitator should transfer to B.
  *   3. B (creator) disconnects. Facilitator should STAY as B's participantId,
  *      NOT fall back to A. The role is sticky to the creator.
@@ -15,13 +16,16 @@
  *
  * Usage: node tests/retro-facilitator-promotion.mjs [host] [roomId]
  *
- * Requires a running PartyKit dev server and the "ws" npm package.
+ * Requires the "ws" npm package and a running room server with the same
+ * INTERNAL_API_SECRET as this script (default "verify").
  */
 
 import WebSocket from "ws";
+import { createRoomPass } from "../src/lib/room-pass.ts";
 
 const HOST = process.argv[2] || "127.0.0.1:1999";
 const ROOM_ID = process.argv[3] || `fac-promo-${Date.now().toString(36)}`;
+const SECRET = process.env.INTERNAL_API_SECRET || "verify";
 const CREATOR_USER_ID = "creator-clerk-id-test";
 
 const log = (msg) => console.log(`[${new Date().toISOString().slice(11, 19)}] ${msg}`);
@@ -31,12 +35,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * Connect a participant to the room.
  * Returns { ws, id, stateAfterSync } where id is the server-assigned participantId.
  * @param {string} name Display name
- * @param {string|null} userId Clerk userId to forward (null for anonymous)
+ * @param {string|null} userId Clerk userId to prove with a pass (null for anonymous)
  */
 function connect(name, userId = null) {
   return new Promise((resolve, reject) => {
     const qs = new URLSearchParams({ name });
-    if (userId) qs.set("userId", userId);
     const url = `ws://${HOST}/parties/retro/${ROOM_ID}?${qs.toString()}`;
     const ws = new WebSocket(url);
 
@@ -50,6 +53,10 @@ function connect(name, userId = null) {
         latestState = data.state;
         if (!resolved) {
           resolved = true;
+          if (userId) {
+            const pass = createRoomPass(SECRET, "retro", ROOM_ID, userId);
+            ws.send(JSON.stringify({ type: "IDENTIFY", pass }));
+          }
           resolve({ ws, id: data.you, getState: () => latestState });
         }
       } else if (data.type === "update") {
@@ -109,39 +116,32 @@ async function run() {
   log(`Room: ${ROOM_ID}`);
   log(`Creator userId: ${CREATOR_USER_ID}`);
 
-  // ── Step 1: Anonymous participant A joins first ──
-  log("Connecting participant A (no userId)...");
-  const a = await connect("Alice");
-  log(`  A joined, id=${a.id}, facilitatorId=${a.getState().facilitatorId}`);
-
-  assert(
-    a.getState().facilitatorId === a.id,
-    "A (first joiner, no userId) becomes facilitator"
-  );
-
-  // ── Set state.createdBy so creator promotion can fire ──
-  // In real usage, the retro is started via START_RETRO which sets createdBy.
-  // We send START_RETRO from A (who is current facilitator) with the creator
-  // userId that B will present on join. The server records this in state.createdBy.
-  a.ws.send(
-    JSON.stringify({
-      type: "START_RETRO",
-      facilitatorId: a.id,
-      createdBy: CREATOR_USER_ID,
-    })
-  );
+  // ── Step 1: The creator starts the retro and leaves, then guest A joins ──
+  const first = await connect("Bob (first device)", CREATOR_USER_ID);
+  first.ws.send(JSON.stringify({ type: "START_RETRO", facilitatorId: first.id }));
   await sleep(300);
-  log(`  State phase after START_RETRO: ${a.getState().phase}`);
-  log(`  state.createdBy: ${a.getState().createdBy}`);
+  await close(first);
 
-  // ── Step 2: Creator B joins with matching userId ──
-  log("Connecting participant B (creator userId)...");
+  log("Connecting participant A (no pass)...");
+  const a = await connect("Alice");
+  a.ws.send(JSON.stringify({ type: "IDENTIFY", pass: CREATOR_USER_ID }));
+  a.ws.send(JSON.stringify({ type: "START_RETRO", facilitatorId: a.id, createdBy: CREATOR_USER_ID }));
+  await sleep(300);
+  log(`  A joined, id=${a.id}, facilitatorId=${a.getState().facilitatorId}`);
+  assert(
+    a.getState().facilitatorId === first.id,
+    "A (guest) does not become facilitator by claiming the creator's userId"
+  );
+
+  // ── Step 2: Creator B joins on another device ──
+  log("Connecting participant B (creator pass)...");
   const b = await connect("Bob (Creator)", CREATOR_USER_ID);
   log(`  B joined, id=${b.id}`);
 
   // Wait for A's state to update via broadcast
   await waitForFacilitator(a.getState, b.id);
 
+  await waitForFacilitator(b.getState, b.id);
   assert(
     b.getState().facilitatorId === b.id,
     "B (creator) becomes facilitator on join, displacing A"
@@ -173,10 +173,11 @@ async function run() {
   const b2 = await connect("Bob (Creator)", CREATOR_USER_ID);
   log(`  B2 joined, id=${b2.id}`);
 
-  // B2 gets a new participantId on reconnect. The reclaim-on-join logic in onConnect
+  // B2 gets a new participantId on reconnect. The reclaim logic in identify()
   // should promote B2 to facilitator because their userId matches state.createdBy.
   await waitForFacilitator(a.getState, b2.id);
 
+  await waitForFacilitator(b2.getState, b2.id);
   assert(
     b2.getState().facilitatorId === b2.id,
     "B (creator) reclaims facilitator on reconnect (no double-assignment)"

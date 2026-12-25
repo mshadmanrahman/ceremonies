@@ -7,6 +7,7 @@ import {
 } from "../src/lib/state-machines/estimation";
 import { claimSyncAnalytics, markExistingRoom } from "./analytics";
 import { loadSalt, migrateId, publicIdFor } from "./identity";
+import { readRoomPass } from "../src/lib/room-pass";
 
 /**
  * PartyServer (Cloudflare Durable Object) server for estimation rooms.
@@ -22,6 +23,7 @@ import { loadSalt, migrateId, publicIdFor } from "./identity";
 interface ConnectionState {
   participantId: string;
   participantName: string;
+  userId: string | null; // Clerk userId proven by a room pass, null until then
 }
 
 export class EstimationServer extends Server<Env> {
@@ -49,6 +51,7 @@ export class EstimationServer extends Server<Env> {
     conn.setState({
       participantId,
       participantName: name,
+      userId: null, // an account only counts once IDENTIFY proves it
     } satisfies ConnectionState);
 
     const isFirstActiveConnection = [...this.getConnections()].length <= 1;
@@ -94,19 +97,29 @@ export class EstimationServer extends Server<Env> {
       return;
     }
 
+    // Signed-in account, proven by a pass from the site
+    if (parsed.type === "IDENTIFY") {
+      const connState = sender.state as ConnectionState | undefined;
+      const userId = readRoomPass(
+        this.env.INTERNAL_API_SECRET,
+        "estimation",
+        this.name,
+        parsed.pass,
+      );
+      if (connState && userId) {
+        sender.setState({ ...connState, userId } satisfies ConnectionState);
+      }
+      return;
+    }
+
     // Handle save session (facilitator ends session, persist to DB)
     if (parsed.type === "SAVE_SESSION") {
       const connState = sender.state as ConnectionState | undefined;
       if (connState && this.state.facilitatorId === connState.participantId) {
-        // Use the Clerk userId the client forwarded if present; fall back to a
-        // partykit-prefixed participant ID so old clients still work.
-        const clerkUserId =
-          typeof parsed.clerkUserId === "string" && parsed.clerkUserId
-            ? parsed.clerkUserId
-            : null;
+        // The proven account, or a partykit-prefixed participant ID for guests.
         this.saveToDatabase({
           teamId: parsed.teamId ?? "",
-          createdBy: clerkUserId ?? `partykit:${connState.participantId}`,
+          createdBy: connState.userId ?? `partykit:${connState.participantId}`,
         })
           .then(() => {
             this.broadcast(

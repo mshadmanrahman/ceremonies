@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createRoomPass } from "../src/lib/room-pass";
 
 /**
  * Facilitator stability e2e for estimation and retro rooms.
@@ -127,15 +128,22 @@ async function testEstimationFacilitatorStability() {
   await close(b);
 }
 
+/** Prove the creator's account. The room needs the same INTERNAL_API_SECRET. */
+function identify(ws: Parameters<typeof send>[0], room: string) {
+  const secret = process.env.INTERNAL_API_SECRET || "verify";
+  send(ws, { type: "IDENTIFY", pass: createRoomPass(secret, "retro", room, "creator") });
+}
+
 async function testRetroFacilitatorStability() {
   const P = "retro";
   const R = `retro-stability-${RUN}`;
 
-  const a = await connect(P, R, "name=Facilitator&anonId=fac-1&userId=creator");
+  const a = await connect(P, R, "name=Facilitator&anonId=fac-1");
+  identify(a, R);
   let s = await settle(P, R, (x) => x.facilitatorId === id("fac-1"));
   assert.equal(s.facilitatorId, id("fac-1"), "first retro joiner is facilitator");
 
-  send(a, { type: "START_RETRO", facilitatorId: id("fac-1"), createdBy: "creator", previousActions: [] });
+  send(a, { type: "START_RETRO", facilitatorId: id("fac-1"), previousActions: [] });
   s = await settle(P, R, (x) => x.phase === "writing");
   assert.equal(s.phase, "writing", "retro starts end-to-end from facilitator");
 
@@ -143,7 +151,8 @@ async function testRetroFacilitatorStability() {
   s = await settle(P, R);
   assert.equal(s.facilitatorId, id("fac-1"), "later retro joiner must not steal facilitator");
 
-  const creatorSecondBrowser = await connect(P, R, "name=CreatorOtherBrowser&anonId=creator-other&userId=creator");
+  const creatorSecondBrowser = await connect(P, R, "name=CreatorOtherBrowser&anonId=creator-other");
+  identify(creatorSecondBrowser, R);
   s = await settle(P, R);
   assert.equal(s.facilitatorId, id("fac-1"), "creator identity joining later must not override active facilitator");
 
@@ -155,7 +164,8 @@ async function testRetroFacilitatorStability() {
   s = await settle(P, R);
   assert.equal(s.phase, "writing", "non-facilitator cannot advance after facilitator disconnects");
 
-  const a2 = await connect(P, R, "name=Facilitator&anonId=fac-1&userId=creator");
+  const a2 = await connect(P, R, "name=Facilitator&anonId=fac-1");
+  identify(a2, R);
   s = await settle(P, R);
   assert.equal(s.facilitatorId, id("fac-1"), "retro facilitator reclaims on reconnect via stable id");
 
@@ -163,7 +173,8 @@ async function testRetroFacilitatorStability() {
   s = await settle(P, R, (x) => x.phase === "grouping");
   assert.equal(s.phase, "grouping", "reconnected facilitator can continue retro");
 
-  const a3 = await connect(P, R, "name=Facilitator&anonId=fac-1&userId=creator");
+  const a3 = await connect(P, R, "name=Facilitator&anonId=fac-1");
+  identify(a3, R);
   await close(a2);
   s = await settle(P, R);
   assert(

@@ -11,6 +11,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright";
+import { createRoomPass } from "../../../src/lib/room-pass.ts";
 
 // Works from any folder: everything below runs from the repo root.
 process.chdir(new URL("../../../", import.meta.url).pathname);
@@ -20,6 +21,7 @@ const BASE = `http://localhost:${WEB}`;
 const tmp = mkdtempSync(join(tmpdir(), "ceremonies-verify-"));
 const results = [];
 const saves = [];
+const estimateSaves = [];
 
 async function check(name, fn) {
   try { await fn(); results.push(true); console.log(`PASS  ${name}`); }
@@ -41,6 +43,7 @@ const catcher = createServer((req, res) => {
   let body = "";
   req.on("data", (d) => (body += d)).on("end", () => {
     if (req.url === "/api/retros/save") saves.push(JSON.parse(body));
+    if (req.url === "/api/estimation/save") estimateSaves.push(JSON.parse(body));
     res.setHeader("Content-Type", "application/json").end('{"retroId":"verify"}');
   });
 });
@@ -103,6 +106,24 @@ async function cannotPoseAs(alice, bob, party, keyName) {
   const again = await joinRaw(party, room, "Alice", key);
   must(again.you === shownId, "Alice's own browser did not come back as Alice");
 }
+
+/** Join a fresh room, send some messages, and return what the room says last. */
+async function talk(party, room, name, key, messages, query = {}) {
+  const ws = new WebSocket(`ws://127.0.0.1:${ROOMS}/parties/${party}/${room}?${new URLSearchParams({ name, anonId: key, ...query })}`);
+  const got = [];
+  ws.onmessage = (e) => got.push(JSON.parse(e.data));
+  try {
+    await until(() => got.some((d) => d.type === "sync"), `${name} got no answer from the room`);
+    const you = got.find((d) => d.type === "sync").you;
+    for (const m of messages) ws.send(JSON.stringify(m));
+    ws.send('{"type":"PING"}');
+    if (party === "retro") await until(() => got.some((d) => d.type === "pong"), `${name} got no reply`);
+    else await until(() => got.some((d) => d.type === "save_result"), `${name}'s save got no reply`);
+    return { you, state: got.findLast((d) => d.state).state };
+  } finally { ws.close(); }
+}
+const pass = (party, room, user, now) => ({ type: "IDENTIFY", pass: createRoomPass("verify", party, room, user, now) });
+const START = { type: "START_RETRO", facilitatorId: "x" };
 
 try {
   await new Promise((ok, no) => catcher.once("error", no).listen(CATCHER, ok));
@@ -210,6 +231,48 @@ try {
 
   await check("A team's last retro is not readable without signing in", async () => {
     const res = await fetch(`${BASE}/api/retros/previous-actions?teamId=00000000-0000-4000-8000-000000000000`);
+    must(res.status === 401, `a signed-out visitor got ${res.status}, expected 401`);
+  });
+
+  await check("Retro: only a pass signed by the site makes someone the creator", async () => {
+    const room = `verify-creator-${Date.now().toString(36)}`;
+    const alice1 = await talk("retro", room, "Alice", "alice-laptop", [pass("retro", room, "user_alice"), START]);
+    must(alice1.state.phase === "writing", "Alice's retro did not start");
+    const [user, expiry, sig] = pass("retro", room, "user_mallory").pass.split(".");
+    const fakes = {
+      "the account id in the link": [[], { userId: "user_alice" }],
+      "the account id as a pass": [[{ type: "IDENTIFY", pass: "user_alice" }]],
+      "her own pass with Alice's id": [[{ type: "IDENTIFY", pass: [Buffer.from("user_alice").toString("base64url"), expiry, sig].join(".") }]],
+      "her own pass": [[{ type: "IDENTIFY", pass: [user, expiry, sig].join(".") }]],
+      "Alice's pass for another room": [[pass("retro", "another-room", "user_alice")]],
+      "Alice's pass for an estimate": [[pass("estimation", room, "user_alice")]],
+      "Alice's expired pass": [[pass("retro", room, "user_alice", Date.now() - 120_000)]],
+    };
+    for (const [how, [messages, query]] of Object.entries(fakes)) {
+      const m = await talk("retro", room, "Mallory", `mallory-${how}`, messages, query);
+      must(m.state.facilitatorId === alice1.you, `Mallory took over the room with ${how}`);
+    }
+    const alice2 = await talk("retro", room, "Alice", "alice-phone", [pass("retro", room, "user_alice")]);
+    must(alice2.state.facilitatorId === alice2.you, "Alice could not take her room back on another device");
+  });
+  await check("Saves: the owner is the proven account, never one the browser names", async () => {
+    const owner = async (name, messages) => {
+      const room = `verify-owner-${name}-${Date.now().toString(36)}`;
+      const n = saves.length, m = estimateSaves.length;
+      const me = [{ ...START, createdBy: "user_victim" }, ...["grouping", "voting", "discussing", "closed"].map(() => ({ type: "ADVANCE_PHASE", facilitatorId: "x" })), { type: "CLOSE_RETRO", facilitatorId: "x" }];
+      await talk("retro", room, name, name, [...messages("retro", room), ...me]);
+      await until(() => saves.length > n, `${name}'s retro was not saved`);
+      await talk("main", room, name, name, [...messages("estimation", room), { type: "SAVE_SESSION", teamId: "", clerkUserId: "user_victim" }]);
+      must(estimateSaves.length > m, `${name}'s estimate was not saved`);
+      return [saves.at(-1).createdBy, estimateSaves.at(-1).createdBy];
+    };
+    const guest = await owner("guest", () => []);
+    must(!guest.includes("user_victim"), `a guest saved a session as someone else: ${guest}`);
+    const signedIn = await owner("member", (party, room) => [pass(party, room, "user_member")]);
+    must(signedIn.every((o) => o === "user_member"), `a signed-in person's sessions were saved under: ${signedIn}`);
+  });
+  await check("A pass is only given to someone who is signed in", async () => {
+    const res = await fetch(`${BASE}/api/room-pass?party=retro&room=verify`);
     must(res.status === 401, `a signed-out visitor got ${res.status}, expected 401`);
   });
 

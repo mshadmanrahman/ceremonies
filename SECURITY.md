@@ -36,7 +36,7 @@ A room link works like a key: whoever has it can come in.
 
 1. Hide private data on the server. Hiding it on the screen is not enough, because the browser still receives it.
 2. Room state leaves the server only through `viewFor` in `party/`. Never send the raw state.
-3. The key a browser joins a room with is private. Other people only ever get the public id made from it (`party/identity.ts`), and that id must never work as a key.
+3. The key a browser joins a room with is private. Other people only ever get the public id made from it (`party/identity.ts`), and that id must never work as a key. An account id only counts after the site has signed for it (`src/lib/room-pass.ts`). Never read one from a link or a message.
 4. Every address in `src/app/api/` that reads or changes a team's data checks sign-in first, then team membership. Never trust a team ID because the browser sent it.
 5. Server-to-server calls check `X-Internal-Secret`, and refuse when the secret is not set.
 6. Jira tokens are encrypted before they are stored, and never reach the browser.

@@ -9,6 +9,7 @@ import {
 } from "../src/lib/state-machines/retro";
 import { claimSyncAnalytics, markExistingRoom } from "./analytics";
 import { loadSalt, migrateId, publicIdFor } from "./identity";
+import { readRoomPass } from "../src/lib/room-pass";
 
 /**
  * PartyServer (Cloudflare Durable Object) server for retro rooms.
@@ -26,7 +27,7 @@ interface ConnectionState {
   participantId: string;
   participantName: string;
   anonymousId: string; // public id, sent only to its owner on cards and votes
-  userId: string | null; // Clerk userId, null for anonymous participants
+  userId: string | null; // Clerk userId proven by a room pass, null until then
 }
 
 function generateId(): string {
@@ -90,14 +91,12 @@ export class RetroServer extends Server<Env> {
     const privateKey = url.searchParams.get("anonId") || crypto.randomUUID();
     const anonymousId = publicIdFor(privateKey, this.salt);
     const participantId = anonymousId;
-    // Clerk userId forwarded by the client; null for anonymous participants
-    const userId = url.searchParams.get("userId") ?? null;
 
     conn.setState({
       participantId,
       participantName: name,
       anonymousId,
-      userId,
+      userId: null, // an account only counts once IDENTIFY proves it
     } satisfies ConnectionState);
 
     // Back within the grace period: they never left as far as others can see.
@@ -111,20 +110,10 @@ export class RetroServer extends Server<Env> {
 
     // Assign the facilitator when a room/session starts. After that,
     // facilitation only changes via an explicit TRANSFER_FACILITATION event.
-    // The retro's creator (matched by Clerk userId) may reclaim it on reconnect,
-    // unless an explicit transfer has been made. Never hand it to whoever
-    // happens to reconnect first after every socket drops.
-    const isCreator =
-      userId !== null && userId === this.state.createdBy;
-    // The creator reclaims facilitation on join (e.g. from a new device),
-    // unless it was explicitly handed off, or one of the creator's own live
-    // connections already holds it (a second tab must not steal from the first).
-    if (
-      !this.state.facilitatorId ||
-      (isCreator &&
-        !this.state.facilitatorLocked &&
-        !this.isCreatorConnectedAsFacilitator(conn.id))
-    ) {
+    // The retro's creator may reclaim it once they prove their account (see
+    // identify). Never hand it to whoever happens to reconnect first after
+    // every socket drops.
+    if (!this.state.facilitatorId) {
       this.state = { ...this.state, facilitatorId: participantId };
     }
 
@@ -167,6 +156,12 @@ export class RetroServer extends Server<Env> {
     // ── Heartbeat: keeps proxies from closing a quiet socket ──
     if (parsed.type === "PING") {
       sender.send(JSON.stringify({ type: "pong" }));
+      return;
+    }
+
+    // ── Signed-in account, proven by a pass from the site ──
+    if (parsed.type === "IDENTIFY") {
+      await this.identify(sender, connState, parsed.pass);
       return;
     }
 
@@ -238,6 +233,11 @@ export class RetroServer extends Server<Env> {
     // Inject facilitatorId for facilitator actions
     if ("facilitatorId" in event && connState) {
       event = { ...event, facilitatorId: connState.participantId };
+    }
+
+    // The creator is the sender's proven account, never what the browser says
+    if (event.type === "START_RETRO") {
+      event = { ...event, createdBy: connState.userId ?? undefined };
     }
 
     // Claims use the sender's real ID and the server clock, never the client's
@@ -459,6 +459,43 @@ export class RetroServer extends Server<Env> {
   }
 
   // ── Helpers ──
+
+  /**
+   * Record the account a pass proves. The creator then reclaims facilitation
+   * (e.g. from a new device), unless it was explicitly handed off, or one of
+   * their own live connections already holds it (a second tab must not steal
+   * from the first).
+   */
+  private async identify(
+    conn: Connection,
+    connState: ConnectionState,
+    pass: unknown,
+  ) {
+    const userId = readRoomPass(
+      this.env.INTERNAL_API_SECRET,
+      "retro",
+      this.name,
+      pass,
+    );
+    if (!userId) return;
+    conn.setState({ ...connState, userId } satisfies ConnectionState);
+
+    if (
+      userId !== this.state.createdBy ||
+      this.state.facilitatorLocked ||
+      this.state.facilitatorId === connState.participantId ||
+      this.isCreatorConnectedAsFacilitator(conn.id)
+    ) {
+      return;
+    }
+    this.state = {
+      ...this.state,
+      facilitatorId: connState.participantId,
+      facilitatorAwaySince: null,
+    };
+    await this.persist();
+    this.broadcastState();
+  }
 
   /** True when the facilitator is a live connection (other than `excludeId`) owned by the creator. */
   private isCreatorConnectedAsFacilitator(excludeId: string): boolean {

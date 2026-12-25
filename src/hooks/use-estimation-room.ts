@@ -3,6 +3,7 @@
 import { createParticipantKey } from "@/lib/participant-key";
 import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import usePartySocket from "partysocket/react";
+import { useRoomIdentity } from "@/hooks/use-room-identity";
 import type {
   EstimationState,
   EstimationEvent,
@@ -13,8 +14,8 @@ import { trackRoomSync } from "@/lib/analytics";
 interface UseEstimationRoomOptions {
   readonly roomId: string;
   readonly playerName: string;
-  /** Clerk userId of the signed-in facilitator. When provided it is forwarded
-   *  to the PartyKit server so saved sessions are queryable by Clerk userId. */
+  /** Clerk userId of the signed-in user. When set, the hook proves it to the
+   *  room, so saved sessions land in that account's history. */
   readonly clerkUserId?: string | null;
 }
 
@@ -105,6 +106,14 @@ export function useEstimationRoom({
     [socket],
   );
 
+  const whenIdentified = useRoomIdentity({
+    party: "estimation",
+    roomId,
+    clerkUserId,
+    connected,
+    socket,
+  });
+
   const vote = useCallback(
     (value: CardValue) => {
       send({
@@ -162,17 +171,14 @@ export function useEstimationRoom({
   const saveSession = useCallback(
     (teamId?: string) => {
       setSaveResult("saving");
-      socket.send(
-        JSON.stringify({
-          type: "SAVE_SESSION",
-          teamId: teamId ?? "",
-          // Forward the Clerk userId so PartyKit can write a queryable createdBy.
-          // Falls back to undefined (PartyKit will use its own participantId prefix).
-          clerkUserId: clerkUserId ?? undefined,
-        }),
+      // The room saves under the proven account, so prove it first.
+      void whenIdentified().then(() =>
+        socket.send(
+          JSON.stringify({ type: "SAVE_SESSION", teamId: teamId ?? "" }),
+        ),
       );
     },
-    [socket, clerkUserId],
+    [socket, whenIdentified],
   );
 
   const transferFacilitation = useCallback(
